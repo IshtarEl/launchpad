@@ -15,8 +15,10 @@ namespace Launchpad
         public string Album = "";
         public bool Playing;
         public bool Available;
-        public double Position;   // seconds into the track, as last reported by the player
+        public double Position;   // seconds into the track, at PositionAtUtc
+        public DateTime PositionAtUtc = DateTime.MinValue; // UTC moment the Position reading refers to
         public double Duration;   // seconds, 0 when unknown
+        public double Rate = 1.0; // playback rate (1.0 = normal; some players report 0 when paused)
         public int Repeat = -1;   // MediaPlaybackAutoRepeatMode: 0 none, 1 track, 2 list; -1 unknown
         public byte[] Art;        // album art bytes (JPEG/PNG), only when requested
     }
@@ -49,14 +51,43 @@ namespace Launchpad
                     {
                         res.Playing = pb.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
                         try { res.Repeat = (int)pb.AutoRepeatMode; } catch { }
+                        // PlaybackRate is optional in the projection (1809+): read it reflectively so a
+                        // missing member on an older build cannot break the whole query
+                        try
+                        {
+                            System.Reflection.PropertyInfo pi = pb.GetType().GetProperty("PlaybackRate");
+                            if (pi != null)
+                            {
+                                object v = pi.GetValue(pb, null);
+                                if (v != null)
+                                {
+                                    double r = Convert.ToDouble(v, System.Globalization.CultureInfo.InvariantCulture);
+                                    if (r > 0.1 && r < 8.0) res.Rate = r;
+                                }
+                            }
+                        }
+                        catch { }
                     }
                 }
                 catch { }
                 try
                 {
                     GlobalSystemMediaTransportControlsSessionTimelineProperties tl = s.GetTimelineProperties();
+                    DateTime nowUtc = DateTime.UtcNow;
                     res.Position = Math.Max(0.0, tl.Position.TotalSeconds);
                     res.Duration = Math.Max(0.0, (tl.EndTime - tl.StartTime).TotalSeconds);
+                    // The position is a snapshot: LastUpdatedTime says when it was true. Players that
+                    // refresh it every poll (Spotify, browsers, Groove) give a clock that can be
+                    // extrapolated across the poll interval instead of re-anchoring stale readings.
+                    // A timestamp far in the past or ahead of our clock is not trusted: the reading is
+                    // then taken as "now" (the moment GetTimelineProperties returned).
+                    res.PositionAtUtc = nowUtc;
+                    try
+                    {
+                        double age = (nowUtc - tl.LastUpdatedTime.UtcDateTime).TotalSeconds;
+                        if (age >= -0.25 && age <= 4.0) res.PositionAtUtc = tl.LastUpdatedTime.UtcDateTime;
+                    }
+                    catch { }
                 }
                 catch { }
                 try

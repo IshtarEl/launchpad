@@ -42,10 +42,17 @@ namespace Launchpad
         Bitmap npLabel; int npLabelD; Bitmap npLabelFor;
         Color npAccent = Color.FromArgb(255, 255, 96, 88);
         Color npDeep = Color.FromArgb(255, 16, 14, 24);
-        double npPosSync, npDur;
-        DateTime npPosAt = DateTime.MinValue;
+        // ---- playback clock: position at npClkAtUtc, advancing at npClkRate (0 while paused).
+        // Every media poll re-anchors it: a jump snaps (seek, new playhead), small disagreement is
+        // blended in, so the lyric timeline never steps backwards or jumps between polls.
+        double npClkT, npClkRate, npDur;
+        DateTime npClkAtUtc = DateTime.MinValue;
+        bool npClkInit;
+        double npLrcDur = -1;           // duration the current lyrics were fetched with
+        int npPollTick;
         double npLineSeen = -1;
         DateTime npLineAt = DateTime.MinValue;
+        const double LineLead = 0.10;   // seconds a line is raised before its timestamp (legibility, not drift)
 
         void InitNowPlaying()
         {
@@ -58,6 +65,9 @@ namespace Launchpad
                 // the wallpaper can restart or start a new track while the layer is open: keep its
                 // new audio sessions muted too (cheap enumeration, about once a second)
                 if ((npMuteTick++ % 45) == 0) WallpaperAudio.MuteWallpaper();
+                // while the layer is open the media clock is re-read about twice a second so the
+                // interpolated position is corrected before it can drift
+                if (++npPollTick >= 30) { npPollTick = 0; PollMedia(); }
                 Redraw();
             };
         }
@@ -85,9 +95,9 @@ namespace Launchpad
 
         double NpPosition()
         {
-            double p = npPosSync;
-            if (media != null && media.Playing && npPosAt != DateTime.MinValue)
-                p += (DateTime.Now - npPosAt).TotalSeconds;
+            double p = npClkT;
+            if (npClkRate > 0 && npClkAtUtc != DateTime.MinValue)
+                p += (DateTime.UtcNow - npClkAtUtc).TotalSeconds * npClkRate;
             if (npDur > 0 && p > npDur) p = npDur;
             if (p < 0) p = 0;
             return p;
@@ -105,22 +115,56 @@ namespace Launchpad
                 {
                     npKey = key;
                     npLrc = null;
+                    npLrcDur = -1;
                     npLineSeen = -1;
                     npLineAt = DateTime.MinValue;
                     npDur = mi.Duration;
+                    npClkInit = false;
                     if (key != npDismissed) npDismissed = "";
                     DisposeArt();
                     if (npBg != null) { npBg.Dispose(); npBg = null; }
-            if (npBase != null) { npBase.Dispose(); npBase = null; }
+                    if (npBase != null) { npBase.Dispose(); npBase = null; }
                     FetchArt(key);
+                    FetchLyrics(key, mi);
+                }
+                else if (npLrc != null && npLrcDur <= 1 && mi.Duration > 1)
+                {
+                    // the first snapshot after a track change usually has no duration yet: fetch again
+                    // now that the player reports one, so LRCLIB can match the right version
                     FetchLyrics(key, mi);
                 }
             }
             if (mi.Available)
             {
-                npPosSync = mi.Position;
-                npPosAt = DateTime.Now;
+                DateTime nowUtc = DateTime.UtcNow;
+                double rate = mi.Rate > 0.05 ? mi.Rate : 1.0;
                 if (mi.Duration > 0) npDur = mi.Duration;
+                // position now: the snapshot advanced by the time since the player stamped it
+                double sample = mi.Position;
+                if (mi.Playing && mi.PositionAtUtc != DateTime.MinValue)
+                {
+                    double age = (nowUtc - mi.PositionAtUtc).TotalSeconds;
+                    if (age > 0) sample += Math.Min(age, 5.0) * rate;
+                }
+                if (!npClkInit)
+                {
+                    npClkT = sample; npClkAtUtc = nowUtc;
+                    npClkRate = mi.Playing ? rate : 0;
+                    npClkInit = true;
+                }
+                else
+                {
+                    double elapsed = Math.Max(0.0, (nowUtc - npClkAtUtc).TotalSeconds);
+                    double est = npClkT + npClkRate * elapsed;
+                    double diff = sample - est;
+                    double tol = 0.65 + 0.4 * elapsed * Math.Max(rate, 1.0);
+                    if (Math.Abs(diff) > tol) npClkT = sample;        // seek, repeat-one restart, new playhead
+                    else npClkT = est + diff * 0.5;                   // fine correction, no visible step
+                    npClkAtUtc = nowUtc;
+                    npClkRate = mi.Playing ? rate : 0;
+                }
+                if (npDur > 0 && npClkT > npDur) npClkT = npDur;
+                if (npClkT < 0) npClkT = 0;
             }
             // Auto-open is opt-in (Settings > AutoLyrics / the Auto-open chip in the layer).
             if (set.AutoLyrics && mi.Playing && Visible && !npOpen && npKey.Length > 0 && npKey != npDismissed)
@@ -137,8 +181,8 @@ namespace Launchpad
                 Duration = 200, Position = 20
             };
             npKey = "demo";
-            npDur = 200; npPosSync = 20; npPosAt = DateTime.Now;
-            npLrc = null; npLineSeen = -1;
+            npDur = 200; npClkT = 20; npClkAtUtc = DateTime.UtcNow; npClkRate = 1; npClkInit = true;
+            npLrc = null; npLrcDur = 0; npLineSeen = -1;
             try
             {
                 using (Stream st = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("bg-default.jpg"))
@@ -186,10 +230,13 @@ namespace Launchpad
         void FetchLyrics(string key, MediaInfo mi)
         {
             int gen = Interlocked.Increment(ref npLrcGen);
+            npLrcDur = mi.Duration;
+            double wantDur = mi.Duration;
+            string t = mi.Title, a = mi.Artist, al = mi.Album;
             ThreadPool.QueueUserWorkItem(delegate
             {
                 Lyrics l = null;
-                try { l = LyricsApi.Fetch(mi.Title, mi.Artist, mi.Album, mi.Duration); }
+                try { l = LyricsApi.Fetch(t, a, al, wantDur); }
                 catch { }
                 try
                 {
@@ -444,9 +491,32 @@ namespace Launchpad
             if (npKey.Length > 0) npDismissed = npKey;   // closing the pad = done with this track's auto-open
         }
 
+        /// <summary>Offset in force for the current track: its own value when one was tuned, else the base
+        /// from settings.ini. Positive = lyrics later.</summary>
+        double OffsetNow()
+        {
+            return set.OffsetFor(npKey);
+        }
+
+        bool HasOwnOffset()
+        {
+            return npKey.Length > 0 && set.HasTrackOffset(npKey);
+        }
+
+        /// <summary>The offset chips tune the track that is playing and remember the value per track:
+        /// different uploads of the same song drift by different amounts.</summary>
         void NpOffsetBy(double d)
         {
-            set.LyricsOffset = Math.Max(-15.0, Math.Min(15.0, Math.Round(set.LyricsOffset + d, 1)));
+            double v = Math.Max(-15.0, Math.Min(15.0, Math.Round(OffsetNow() + d, 1)));
+            set.SetTrackOffset(npKey, v);
+            set.Save();
+            Redraw();
+        }
+
+        void NpOffsetReset()
+        {
+            if (!HasOwnOffset()) return;
+            set.ClearTrackOffset(npKey);
             set.Save();
             Redraw();
         }
@@ -738,7 +808,8 @@ namespace Launchpad
         void DrawNowPlayingLayer(Graphics g, int W, int H)
         {
             DateTime now = DateTime.Now;
-            double pos = NpPosition();
+            double pos = NpPosition();              // audio position on the progress bar
+            double lpos = pos - OffsetNow();         // position inside the lyric timeline (+offset = lyrics later)
             double t = now.TimeOfDay.TotalSeconds;
             float ease = npEntering ? Math.Min(1f, npEnterFrame / 16f) : 1f;
             ease = 1f - (1f - ease) * (1f - ease);
@@ -751,7 +822,7 @@ namespace Launchpad
             {
                 List<LrcLine> L = lyr.Lines;
                 for (int i = 0; i < L.Count; i++)
-                    if (L[i].T <= pos + 0.22) idx = i;
+                    if (L[i].T <= lpos + LineLead) idx = i;
                     else break;
                 if (idx != (int)npLineSeen) { npLineSeen = idx; npLineAt = now; }
             }
@@ -795,7 +866,7 @@ namespace Launchpad
             float cx = lx0 + lw / 2f;
             float cy = H * 0.455f + slide;
 
-            DrawLyricsBlock(g, cx, cy, lw, pos, idx, lyr, pop);
+            DrawLyricsBlock(g, cx, cy, lw, lpos, idx, lyr, pop);
 
             // ---- transport (below the stage), bare glyphs with a soft glow on hover
             float bw = 42f * s, bgap = 26f * s;
@@ -869,8 +940,18 @@ namespace Launchpad
                 double d = i == 0 ? -0.5 : 0.5;
                 hots.Add(new Hot { R = orr, Cursor = 1, Click = delegate { NpOffsetBy(d); } });
             }
-            string offTxt = string.Format(CultureInfo.InvariantCulture, "Offset {0}{1:0.0}s", set.LyricsOffset >= 0 ? "+" : "", set.LyricsOffset);
-            Ui.Text(g, offTxt, fonts.Get(10.5f, true), Color.FromArgb(210, 255, 255, 255), new RectangleF(ox + 2f * (obw + ogap), oy, orw, obh), StringAlignment.Near, StringAlignment.Center, false, false);
+            double effOff = OffsetNow();
+            bool ownOff = HasOwnOffset();
+            string offTxt = string.Format(CultureInfo.InvariantCulture, "Offset {0}{1:0.0}s", effOff >= 0 ? "+" : "", effOff);
+            RectangleF offR = new RectangleF(ox + 2f * (obw + ogap), oy, orw, obh);
+            Color offCol = ownOff ? Color.FromArgb(235, npAccent) : Color.FromArgb(210, 255, 255, 255);
+            Ui.Text(g, offTxt, fonts.Get(10.5f, true), offCol, offR, StringAlignment.Near, StringAlignment.Center, false, false);
+            if (ownOff)
+            {
+                // the value belongs to this track; a click on the label returns it to the shared base
+                float ow = Ui.Measure(g, offTxt, fonts.Get(10.5f, true)).Width;
+                hots.Add(new Hot { R = new RectangleF(offR.X - 4f * s, offR.Y, ow + 12f * s, offR.Height), Cursor = 1, Click = delegate { NpOffsetReset(); } });
+            }
 
             // ---- back chip (top-left)
             RectangleF chip = new RectangleF(margin + 12f * s, 26f * s, 122f * s, 40f * s);
@@ -898,6 +979,59 @@ namespace Launchpad
         {
             int t = (int)Math.Max(0, sec);
             return (t / 60) + ":" + (t % 60).ToString("00", CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>Rough singing time of a lyric line in seconds, independent of language: one unit per
+        /// kana / Han / Hangul / Thai / Lao / Khmer / Myanmar character (those scripts are syllabic or
+        /// near enough), one unit per three letters of an alphabetic word. Used only as an upper bound
+        /// for the karaoke sweep, so the line finishes when it is sung instead of when the next line
+        /// happens to start. Returns 0 for an instrumental marker (a line of notes), which keeps the
+        /// sweep spread over the whole gap.</summary>
+        static double SungSeconds(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return 0;
+            double units = 0, letters = 0, digits = 0;
+            bool inWord = false, onlyMarks = true;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (IsNoteMark(c)) { if (inWord) { units += WordUnits(letters); letters = 0; inWord = false; } continue; }
+                onlyMarks = false;
+                if (IsSyllableScript(c))
+                {
+                    if (inWord) { units += WordUnits(letters); letters = 0; inWord = false; }
+                    units += 1.0;
+                    continue;
+                }
+                if (char.IsDigit(c)) { digits++; continue; }
+                if (char.IsLetter(c)) { letters += 1; inWord = true; continue; }
+                if (inWord) { units += WordUnits(letters); letters = 0; inWord = false; }
+            }
+            if (inWord) units += WordUnits(letters);
+            units += digits * 1.2;                       // "1 2 3 4" in a chorus is sung
+            if (onlyMarks || units <= 0) return 0;
+            return units * 0.30;
+        }
+
+        static double WordUnits(double letters)
+        {
+            double u = Math.Max(1.0, Math.Round(letters / 3.0));
+            return u;
+        }
+
+        static bool IsNoteMark(char c)
+        {
+            return c == '\u266A' || c == '\u266B' || c == '\u2026' || c == '.' || c == '\u00B7' || c == '-' ||
+                   char.IsWhiteSpace(c) || char.IsPunctuation(c) || char.IsSymbol(c);
+        }
+
+        static bool IsSyllableScript(char c)
+        {
+            return (c >= 0x3040 && c <= 0x30FF) || (c >= 0x31F0 && c <= 0x31FF) ||   // kana
+                   (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF) ||   // Han
+                   (c >= 0xAC00 && c <= 0xD7AF) || (c >= 0x1100 && c <= 0x11FF) ||   // Hangul
+                   (c >= 0x0E00 && c <= 0x0EFF) || (c >= 0x1000 && c <= 0x109F) ||   // Thai, Lao, Myanmar
+                   (c >= 0x1780 && c <= 0x17FF);                                     // Khmer
         }
 
         void DrawLyricsBlock(Graphics g, float cx, float cy, float lw, double pos, int idx, Lyrics lyr, float pop)
@@ -1000,7 +1134,12 @@ namespace Launchpad
             // ---- current line: big, springs in, breathes, karaoke-swept with a light front
             LrcLine cur = L[idx];
             double nextT = idx + 1 < L.Count ? L[idx + 1].T : (npDur > cur.T + 0.5 ? npDur : cur.T + 4.0);
-            float sweep = nextT > cur.T ? (float)Math.Max(0f, Math.Min(1f, (pos - cur.T) / (nextT - cur.T))) : 1f;
+            // a line is sung for about as long as its text takes. Without this cap, a long instrumental
+            // gap before the next timestamp made the sweep crawl through the silence for seconds.
+            double span = nextT - cur.T;
+            double sung = SungSeconds(cur.Text);
+            if (sung > 0 && sung < span) span = Math.Max(0.45, sung);
+            float sweep = span > 0.02 ? (float)Math.Max(0f, Math.Min(1f, (pos - cur.T) / span)) : 1f;
             float breath = 0.016f * (float)Math.Sin(pos * 5.4);
             float k2 = 1f + 0.12f * pop + breath;
 

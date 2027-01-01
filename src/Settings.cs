@@ -24,7 +24,8 @@ namespace Launchpad
         public string WeatherText = "";
         public bool StartWithWindows = true;
         public bool AutoLyrics = false;          // auto-open the lyrics layer when a song plays (opt-in)
-        public double LyricsOffset = 0.0;        // seconds, + = lyrics later
+        public double LyricsOffset = 0.0;        // seconds, + = lyrics later (base for every track)
+        public Dictionary<string, double> TrackOffsets = new Dictionary<string, double>(StringComparer.Ordinal); // per track, overrides the base
         public List<CustomApp> CustomApps = new List<CustomApp>();
 
         public static string Dir
@@ -61,6 +62,7 @@ namespace Launchpad
                             case "LyricsOffset":
                                 double lo; if (double.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out lo)) s.LyricsOffset = lo;
                                 break;
+                            case "TrackOffsets": ParseTrackOffsets(s.TrackOffsets, v); break;
                             case "CustomApps": ParseCustom(s.CustomApps, v); break;
                         }
                     }
@@ -71,6 +73,64 @@ namespace Launchpad
             if (s.BackgroundMode != "live" && s.BackgroundMode != "art" && s.BackgroundMode != "file" && s.BackgroundMode != "wallpaper" && s.BackgroundMode != "snapshot")
                 s.BackgroundMode = "live";
             return s;
+        }
+
+        static void ParseTrackOffsets(Dictionary<string, double> map, string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return;
+            foreach (string rec in raw.Split('\u001E'))
+            {
+                if (rec.Length == 0) continue;
+                int i = rec.IndexOf('\u001F');
+                if (i <= 0) continue;
+                double v;
+                if (!double.TryParse(rec.Substring(i + 1), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v)) continue;
+                if (v == 0.0) continue;
+                map[rec.Substring(0, i)] = Math.Max(-15.0, Math.Min(15.0, v));
+            }
+        }
+
+        static string EncodeTrackOffsets(Dictionary<string, double> map)
+        {
+            if (map == null || map.Count == 0) return "";
+            var sb = new StringBuilder();
+            foreach (KeyValuePair<string, double> kv in map)
+            {
+                if (kv.Value == 0.0 || string.IsNullOrEmpty(kv.Key)) continue;
+                if (sb.Length > 0) sb.Append('\u001E');
+                sb.Append(kv.Key.Replace('\u001E', ' ').Replace('\u001F', ' '));
+                sb.Append('\u001F');
+                sb.Append(kv.Value.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture));
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>Lyric offset that applies to the given track key: its own value when one was set, else the base.</summary>
+        public double OffsetFor(string key)
+        {
+            double v;
+            if (!string.IsNullOrEmpty(key) && TrackOffsets.TryGetValue(key, out v)) return v;
+            return LyricsOffset;
+        }
+
+        public bool HasTrackOffset(string key)
+        {
+            return !string.IsNullOrEmpty(key) && TrackOffsets.ContainsKey(key);
+        }
+
+        /// <summary>Store an offset for one track. A value equal to the base removes the override.</summary>
+        public void SetTrackOffset(string key, double value)
+        {
+            if (string.IsNullOrEmpty(key)) { LyricsOffset = value; return; }
+            value = Math.Max(-15.0, Math.Min(15.0, Math.Round(value, 1)));
+            if (Math.Abs(value - LyricsOffset) < 0.05) TrackOffsets.Remove(key);
+            else TrackOffsets[key] = value;
+            if (TrackOffsets.Count > 400) TrackOffsets.Clear();
+        }
+
+        public void ClearTrackOffset(string key)
+        {
+            if (!string.IsNullOrEmpty(key)) TrackOffsets.Remove(key);
         }
 
         static void ParseCustom(List<CustomApp> list, string raw)
@@ -124,6 +184,7 @@ namespace Launchpad
                 sb.AppendLine("StartWithWindows=" + (StartWithWindows ? "1" : "0"));
                 sb.AppendLine("AutoLyrics=" + (AutoLyrics ? "1" : "0"));
                 sb.AppendLine("LyricsOffset=" + LyricsOffset.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture));
+                sb.AppendLine("TrackOffsets=" + EncodeTrackOffsets(TrackOffsets));
                 sb.AppendLine("CustomApps=" + EncodeCustom(CustomApps));
                 File.WriteAllText(FilePath, sb.ToString(), Encoding.UTF8);
             }

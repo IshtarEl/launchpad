@@ -516,7 +516,7 @@ namespace Launchpad
             {
                 EnsureLive();
             }
-            if (tick % 2 == 0 || npOpen) PollMedia();
+            if (tick % 2 == 0) PollMedia();   // while the layer is open its own 60 fps timer polls twice a second
             if (showWidgets && (DateTime.Now - weatherAt).TotalMinutes > 20 && weatherBusy == 0) FetchWeather();
             if (tick % 30 == 0 && (DateTime.Now - scanAt).TotalMinutes > 5) StartScan();
             Redraw();

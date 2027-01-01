@@ -43,7 +43,9 @@ namespace Launchpad
         /// that actually has those glyphs (CJK, Hangul, Indic, Thai...), bold when the family has bold.</summary>
         public Font GetScript(float px, string text)
         {
-            int script = Ui.ScriptOf(text);           // 0 latin, 1 japanese, 2 chinese, 3 korean, 4 indic, 5 thai
+            // 0 latin, 1 japanese, 2 chinese, 3 korean, 4 indic, 5 thai, 6 right-to-left (Arabic/Hebrew),
+            // 7 khmer, 8 myanmar, 9 lao
+            int script = Ui.ScriptOf(text);
             string[] prefs;
             switch (script)
             {
@@ -52,6 +54,11 @@ namespace Launchpad
                 case 3: prefs = new string[] { "Malgun Gothic", "Gulim", "Microsoft YaHei UI", "Segoe UI" }; break;
                 case 4: prefs = new string[] { "Nirmala UI", "Mangal", "Segoe UI" }; break;
                 case 5: prefs = new string[] { "Leelawadee UI", "Tahoma", "Segoe UI" }; break;
+                // Tahoma ships with Arabic and Hebrew on every Windows and has a real bold
+                case 6: prefs = new string[] { "Tahoma", "Segoe UI", "Arial" }; break;
+                case 7: prefs = new string[] { "Khmer UI", "Leelawadee UI", "Segoe UI" }; break;
+                case 8: prefs = new string[] { "Myanmar Text", "Segoe UI" }; break;
+                case 9: prefs = new string[] { "Leelawadee UI", "Tahoma", "Segoe UI" }; break;
                 default: prefs = new string[] { "Segoe UI" }; break;
             }
             string fam = "Segoe UI";
@@ -81,12 +88,12 @@ namespace Launchpad
 
     internal static class Ui
     {
-        /// <summary>Dominant script of a line: 0 latin/other, 1 kana, 2 Han, 3 Hangul, 4 Indic, 5 Thai.
-        /// 6 = right-to-left (Arabic/Hebrew) — same Segoe UI family, but the karaoke sweep runs right-to-left.</summary>
+        /// <summary>Dominant script of a line: 0 latin/other, 1 kana, 2 Han, 3 Hangul, 4 Indic, 5 Thai,
+        /// 6 right-to-left (Arabic/Hebrew), 7 Khmer, 8 Myanmar, 9 Lao.</summary>
         public static int ScriptOf(string t)
         {
             if (string.IsNullOrEmpty(t)) return 0;
-            int kana = 0, han = 0, han2 = 0, rtl = 0, indic = 0, thai = 0;
+            int kana = 0, han = 0, han2 = 0, rtl = 0, indic = 0, thai = 0, khmer = 0, myanmar = 0, lao = 0;
             for (int i = 0; i < t.Length; i++)
             {
                 char c = t[i];
@@ -97,12 +104,18 @@ namespace Launchpad
                 else if ((c >= 0x0600 && c <= 0x06FF) || (c >= 0x0750 && c <= 0x077F) || (c >= 0xFB50 && c <= 0xFDFF) || (c >= 0xFE70 && c <= 0xFEFF) || (c >= 0x0590 && c <= 0x05FF)) rtl++;
                 else if (c >= 0x0900 && c <= 0x0DFF) indic++;
                 else if (c >= 0x0E00 && c <= 0x0E7F) thai++;
+                else if (c >= 0x0E80 && c <= 0x0EFF) lao++;
+                else if (c >= 0x1000 && c <= 0x109F) myanmar++;
+                else if (c >= 0x1780 && c <= 0x17FF) khmer++;
             }
             if (kana > 0) return 1;
             if (han2 > 0) return 3;
             if (han > 0) return 2;
             if (indic > 0) return 4;
             if (thai > 0) return 5;
+            if (khmer > 0) return 7;
+            if (myanmar > 0) return 8;
+            if (lao > 0) return 9;
             if (rtl > 0) return 6;
             return 0;
         }
@@ -148,6 +161,8 @@ namespace Launchpad
                 sf.FormatFlags = wrap ? (StringFormatFlags)(StringFormatFlags.LineLimit) : StringFormatFlags.NoWrap;
                 sf.Trimming = ellipsis ? StringTrimming.EllipsisCharacter : StringTrimming.None;
                 sf.HotkeyPrefix = HotkeyPrefix.None;
+                // right-to-left lines (Arabic, Hebrew) are laid out from the right edge
+                if (IsRtl(text)) sf.FormatFlags |= StringFormatFlags.DirectionRightToLeft;
                 // light text gets a soft drop shadow so it stays readable over live wallpaper frames
                 if (c.A > 40 && (c.R + c.G + c.B) > 480)
                 {

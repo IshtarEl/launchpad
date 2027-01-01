@@ -43,10 +43,11 @@ It does **not** replace your wallpaper. The live wallpaper you already run (Live
 **Now Playing & lyrics layer**
 
 - Opens from the **Lyrics** tab, the Now Playing card, or automatically (opt-in `Auto-open`)
-- Large karaoke-swept current line, shrinking history above, dim upcoming lines below
+- Large karaoke-swept current line (the sweep finishes when the line is sung, not when the next timestamp arrives), shrinking history above, dim upcoming lines below
 - Spinning vinyl record carrying the album art; background gradient tinted from the cover
-- Transport (prev / play-pause / next), a **Loop** toggle (Off → Loop all → Loop one → Off, pushed to the player over SMTC), lyric offset chips, keyboard controls
-- Any language — script-aware fonts for Latin, CJK, Indic, Thai, Arabic/Hebrew, Cyrillic; right-to-left lines sweep from the right
+- Transport (prev / play-pause / next), a **Loop** toggle (Off → Loop all → Loop one → Off, pushed to the player over SMTC), lyric offset chips remembered per track, keyboard controls
+- Any language — script-aware fonts for Latin, CJK, Indic, Thai, Lao, Khmer, Myanmar, Arabic/Hebrew, Cyrillic; right-to-left lines are laid out and swept from the right
+- Script-agnostic lyric matching: accents and full-width forms folded, character-bigram fallback for scripts written without spaces, romanized database titles matched to original-script tracks
 - Mutes the live wallpaper's own audio while the layer is open, restores it the moment it closes (crash-safe)
 - Unsynced fallback is labelled clearly rather than sweeping against the wrong timing
 
@@ -78,7 +79,7 @@ The glass panel is a layered window over your desktop: the background you see be
 3. **The record** — album art centre-cropped onto a grooved vinyl disc, spinning while the track plays; title, artist and album sit beneath it.
 4. **Lyrics** — the current line is large and karaoke-swept left to right as it plays; lines above shrink and fade, upcoming lines wait dimmer below. Unsynced tracks are labelled *UNSYNCED — shown in order, not timed to this version* instead of sweeping against the wrong timing.
 5. **Transport + Loop** — prev / play-pause / next, then the **Loop** toggle: Off → Loop all → Loop one → Off, pushed to the player through Windows SMTC. It lights in the album accent when a loop is active. `Space` toggles play/pause, `R` cycles loop.
-6. **Lyric offset** — nudge lyrics ±0.5 s per click (`-15 s` … `+15 s`), saved to settings. `[` and `]` on the keyboard do the same.
+6. **Lyric offset** — nudge lyrics ±0.5 s per click (`-15 s` … `+15 s`). The value belongs to the track that is playing: a track with its own offset shows the label in the accent colour, and a click on the label returns it to the shared base (`LyricsOffset` in settings). `[` and `]` on the keyboard do the same.
 7. **Progress bar** — elapsed and total time for the current track.
 
 Everything behind the text is the desktop showing through: the layer is not an opaque slab. Its base is a gradient tinted from the album art, with a slow aurora, drifting dust and a flare on every line change.
@@ -133,10 +134,16 @@ The **Lyrics** tab in the top bar opens a full-pad Now Playing layer inside the 
 Where the data comes from:
 
 - **Track, artist, album, position, duration, album art, repeat mode** — Windows SMTC (System Media Transport Controls), the same source the Windows media overlay uses. Any player that publishes to Windows works: Spotify, browsers, Groove, local players. No tokens, no accounts.
-- **Lyrics** — [LRCLIB](https://lrclib.net), free and open. Matching tries an exact signature first (title + artist + album + duration), then title + artist, then cleaned variants (`feat.`, remix tags, leading artist), then free-text search. Candidates are scored on text similarity and duration; synced lyrics beat plain; wrong-length remixes and live versions lose; results that do not match the song are rejected. Plain lyrics and instrumental detection are the fallbacks. Results are cached in `%APPDATA%\Launchpad\lyrics`.
+- **Lyrics** — [LRCLIB](https://lrclib.net), free and open. Matching tries an exact signature first (title + artist + album + duration, then the same with the cleaned title, each without the album), then title + artist, then cleaned variants (`feat.`, remix tags, leading artist), then free-text search, then title-only for covers. Candidates are scored on text similarity and duration; synced lyrics beat plain; wrong-length remixes and live versions lose; results that do not match the song are rejected. Plain lyrics and instrumental detection are the fallbacks. Results are cached in `%APPDATA%\Launchpad\lyrics`.
+  - Text is compared script-agnostically. Full-width forms and composed kana/Hangul are folded, accents are ignored (`Dernière danse` = `Derniere danse`), and scripts written without spaces (Chinese, Japanese, Korean, Thai, Lao, Khmer, Myanmar) fall back to character-bigram similarity.
+  - Version markers are stripped in any script, in ASCII or full-width brackets: `(Live)`, `- Remastered 2011`, `（カバー）`, `[日本語版]`, `- ライブ`, `(라이브)`, `(Ремикс)`, `(En Vivo)`.
+  - A romanized database title still matches an original-script track when the artist name matches and the length agrees (`تملي معاك` → `Tamally maak`, `Lemon` → `レモン`).
+  - Bilingual uploads that stack a translation on every timestamp rank below single-language entries; the search keeps going for a synced record even when the exact-signature lookup only has plain lyrics.
+  - LRC parsing honours `[offset:ms]`, detects `[mm:ss:xx]` colon-hundredths per file, tolerates a BOM and skips metadata tags.
 
 Details:
 
+- The lyric timeline runs on its own playback clock: position comes from SMTC anchored to its `LastUpdatedTime` and playback rate, is re-read twice a second while the layer is open, is extrapolated between polls, and re-anchors on seek or loop. Small disagreements blend in; a real jump snaps.
 - Album art is retried for a few seconds after a track change (players publish the thumbnail a moment after the title) and again when the layer opens.
 - The layer base is a dynamic gradient tinted from the album art: the accent sweeps across the pad into the deep tone. Behind the lyrics: slow aurora, drifting dust, a spinning record, and a flare on every line change.
 - If the exact recording is missing (a cover, a remix, a "Female Version"), the layer shows the plain lyrics it can find and labels them **UNSYNCED — shown in order, not timed to this version**.
@@ -204,7 +211,7 @@ build/app.manifest      DPI awareness and Windows version manifest
 
 ## Notes
 
-- **Settings:** `%APPDATA%\Launchpad\settings.ini` — pinned apps, background mode, widgets, library mode, auto-open lyrics, lyric offset.
+- **Settings:** `%APPDATA%\Launchpad\settings.ini` — pinned apps, background mode, widgets, library mode, auto-open lyrics, lyric offset (base `LyricsOffset`, per-track overrides in `TrackOffsets`).
 - **Uninstall:** Settings › Apps › Launchpad › Uninstall, the **Uninstall Launchpad** shortcut, or `"%LOCALAPPDATA%\Programs\Launchpad\Uninstall.exe" /S`. Removes program files, shortcuts, startup entry, uninstall key and settings.
 - **Touch:** a promoted-touch tap anywhere opens the pad; a precision-touchpad tap mapped to middle click works the same.
 - The click that opens the pad can never close it: the tail of the trigger gesture is swallowed by the hook and the pad ignores mouse-down for its first 320 ms. The open state is read from the window itself, so the trigger cannot get stuck.

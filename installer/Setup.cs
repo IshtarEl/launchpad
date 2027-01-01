@@ -51,7 +51,7 @@ namespace LaunchpadSetup
     internal static class Program
     {
         const string AppName = "Launchpad";
-        const string AppVersion = "1.0.0";
+        const string AppVersion = "1.1.0";
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Launchpad";
 
