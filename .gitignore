@@ -1,0 +1,16 @@
+# Build output
+dist/
+build/*.exe
+build/*.pdb
+*.exe
+*.pdb
+*.suo
+*.user
+
+# Python
+__pycache__/
+*.pyc
+
+# Windows
+Thumbs.db
+desktop.ini
